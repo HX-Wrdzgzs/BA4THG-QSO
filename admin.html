@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/ba4thg-mark.svg">
   <link rel="stylesheet" href="./styles.css?v=20260810-2">
   <script src="./public-api.js?v=20260810-2" defer></script>
-  <script src="./admin.js?v=20260810-2" defer></script>
+  <script src="./admin.js?v=20261218-preview" defer></script>
 </head>
 <body class="admin-page">
 <header class="site-header">
@@ -79,8 +79,10 @@
 
         <section class="panel tool">
           <h2>同步近期记录</h2>
-          <p>读取近期可用记录并写入长期档案，已有历史记录不会被自动删除。</p>
-          <button class="secondary" type="button" data-sync>开始同步</button>
+          <p>先查看小程序公开记录，再确认导入。仅新增记录，不修改或公开已有记录。</p>
+          <button class="secondary" type="button" data-sync>预览小程序公开记录</button>
+          <details data-sync-preview hidden><summary data-sync-summary></summary><ol data-sync-list style="max-height:20rem;overflow:auto"></ol></details>
+          <button class="secondary" type="button" data-sync-confirm hidden disabled>确认导入公开记录</button>
           <p class="status" data-sync-state></p>
         </section>
 

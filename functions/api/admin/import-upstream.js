@@ -11,13 +11,25 @@ export async function onRequestPost(c){
   const started=new Date().toISOString();
   try{
     const body=await readJson(c.request,1_000_000);
-    const items=Array.isArray(body.items)?body.items:[];
+    if(body.confirmedPreview!==true)return error('请先预览再确认导入',400);
+    const input=Array.isArray(body.items)?body.items:[];
     const station=normalizeCallsign(body.station||call);
     if(station&&station!==call)return error(`上游返回台站 ${station}，与本站 ${call} 不一致`,409);
-    if(items.length>50)return error('单批最多接收 50 条上游记录',400);
+    if(!input.length||input.length>50)return error('单批需有 1 至 50 条上游记录',400);
+    if(input.some(x=>!x||!x.id||normalizeCallsign(x.myCallsign)!==call||x.isPublic===false||x.isPublic===0||x.isDraft||x.deletedAt)){
+      return error('含非公开记录、缺少来源编号或台站不匹配',400);
+    }
+    const items=input.map(x=>({
+      id:String(x.id).slice(0,128),
+      myCallsign:call,
+      theirCallsign:x.theirCallsign,
+      qsoDatetime:x.qsoDatetime,
+      frequency:x.frequency,
+      mode:x.mode
+    }));
 
     await c.env.DB.prepare("INSERT INTO sync_runs(id,source,status,started_at) VALUES(?,'mzyyun_api_browser','running',?)").bind(run,started).run();
-    const result=await archiveUpstreamItems(c.env.DB,items,call);
+    const result=await archiveUpstreamItems(c.env.DB,items,call,{insertOnly:true});
     await c.env.DB.prepare("UPDATE sync_runs SET status='success',finished_at=?,fetched_count=?,inserted_count=?,updated_count=? WHERE id=?")
       .bind(new Date().toISOString(),result.fetched,result.inserted,result.updated,run).run();
     return json({ok:true,runId:run,...result});

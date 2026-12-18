@@ -39,7 +39,8 @@ export async function archiveUpstreamItems(db,items,operatorCall,options={}){
   const call=normalizeCallsign(operatorCall||'BA4THG');
   const expectedTheir=normalizeCallsign(options.expectedTheirCallsign||'');
   const sourceName=String(options.sourceName||'mzyyun_api');
-  const updateQso=options.updateQso!==false;
+  const insertOnly=options.insertOnly===true;
+  const updateQso=!insertOnly&&options.updateQso!==false;
   const promoteExisting=options.promoteExisting===undefined?sourceName==='mzyyun_api':Boolean(options.promoteExisting);
   let inserted=0,updated=0,linked=0,rejected=0;
   const now=new Date().toISOString();
@@ -57,6 +58,7 @@ export async function archiveUpstreamItems(db,items,operatorCall,options={}){
         .bind(sourceName,sourceId).first();
 
       if(source){
+        if(insertOnly){linked++;continue;}
         const raw=JSON.stringify(x);
         if(options.skipUnchanged&&source.raw_json===raw){linked++;continue;}
         await db.prepare('UPDATE qso_sources SET raw_json=?,last_seen_at=? WHERE source=? AND source_id=?')
@@ -68,7 +70,9 @@ export async function archiveUpstreamItems(db,items,operatorCall,options={}){
         continue;
       }
 
-      const existing=await db.prepare('SELECT id,managed_by FROM qsos WHERE fingerprint=? AND deleted_at IS NULL').bind(fingerprint).first();
+      const matchSql='SELECT id,managed_by FROM qsos WHERE fingerprint=?'+(insertOnly?'':' AND deleted_at IS NULL');
+      const existing=await db.prepare(matchSql).bind(fingerprint).first();
+      if(insertOnly&&existing){linked++;continue;}
       let id=existing?.id||'';
       if(!id){
         const proposedId=crypto.randomUUID();
@@ -77,7 +81,8 @@ export async function archiveUpstreamItems(db,items,operatorCall,options={}){
           id=proposedId;
           inserted++;
         }else{
-          const raced=await db.prepare('SELECT id,managed_by FROM qsos WHERE fingerprint=? AND deleted_at IS NULL').bind(fingerprint).first();
+          const raced=await db.prepare(matchSql).bind(fingerprint).first();
+          if(insertOnly&&raced){linked++;continue;}
           if(!raced?.id)throw new Error('并发写入后无法定位记录');
           id=raced.id;
           if(promoteExisting&&updateQso&&raced.managed_by==='external'){

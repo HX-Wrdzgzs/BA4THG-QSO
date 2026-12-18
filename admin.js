@@ -19,6 +19,11 @@ const importBtn=$('[data-import]');
 const importState=$('[data-import-state]');
 const syncBtn=$('[data-sync]');
 const syncState=$('[data-sync-state]');
+const syncPreview=$('[data-sync-preview]');
+const syncSummary=$('[data-sync-summary]');
+const syncList=$('[data-sync-list]');
+const syncConfirm=$('[data-sync-confirm]');
+let pendingSync=null;
 
 let records=[];
 let accessReady=false;
@@ -255,22 +260,48 @@ async function upstreamPageWithCaptcha(page){
   }
 }
 
-async function sync(){
+function minimalUpstreamRecord(item){
+  if(!item||item.isPublic===false||item.isPublic===0||item.isDraft||item.deletedAt)return null;
+  const id=String(item.id??'').trim();
+  const myCallsign=String(item.myCallsign??'').trim().toUpperCase();
+  const theirCallsign=String(item.theirCallsign??'').trim().toUpperCase();
+  const time=Date.parse(item.qsoDatetime??item.qsoDatetimeUtc??'');
+  const mode=String(item.mode??'').trim().toUpperCase();
+  const frequency=item.frequency??item.frequencyDisplay??null;
+  if(!id||myCallsign!==UPSTREAM_CALL||!theirCallsign||!Number.isFinite(time)||!mode)return null;
+  return{id,myCallsign,theirCallsign,qsoDatetime:new Date(time).toISOString(),frequency,mode};
+}
+
+async function previewSync(){
   const first=await upstreamPageWithCaptcha(1);
   const pages=Math.max(1,Math.ceil(Number(first.total||0)/50));
-  let fetched=0,inserted=0,updated=0,linked=0,rejected=0;
+  if(!Number.isFinite(pages)||pages>100)throw new Error('记录过多，无法完成本次预览。');
+  const byId=new Map();
   for(let page=1;page<=pages;page++){
-    setStatus(syncState,`正在读取第 ${page}/${pages} 页……`);
+    setStatus(syncState,`正在读取公开记录第 ${page}/${pages} 页……`);
     const data=page===1?first:await upstreamPage(page);
-    if(!data.items?.length)continue;
-    const result=await api('./api/admin/import-upstream',{method:'POST',body:JSON.stringify({station:data.station||UPSTREAM_CALL,items:data.items})});
-    fetched+=Number(result.data.fetched||0);
-    inserted+=Number(result.data.inserted||0);
-    updated+=Number(result.data.updated||0);
-    linked+=Number(result.data.linkedToExisting||0);
-    rejected+=Number(result.data.rejected||0);
+    if(data.station&&String(data.station).trim().toUpperCase()!==UPSTREAM_CALL)throw new Error('上游台站不匹配。');
+    for(const item of data.items??[]){
+      const record=minimalUpstreamRecord(item);
+      if(record)byId.set(record.id,record);
+    }
   }
-  return{total:Number(first.total||0),fetched,inserted,updated,linked,rejected};
+  return [...byId.values()].sort((a,b)=>b.qsoDatetime.localeCompare(a.qsoDatetime));
+}
+
+async function importPreview(items){
+  let inserted=0,linked=0,rejected=0;
+  for(let offset=0;offset<items.length;offset+=50){
+    try{
+      const {data}=await api('./api/admin/import-upstream',{method:'POST',body:JSON.stringify({station:UPSTREAM_CALL,confirmedPreview:true,items:items.slice(offset,offset+50)})});
+      inserted+=Number(data.inserted||0);
+      linked+=Number(data.linkedToExisting||0);
+      rejected+=Number(data.rejected||0);
+    }catch(error){
+      throw new Error(`已确认新增 ${inserted} 条；其余批次未能全部确认。重新预览可安全重试。 ${error.message}`);
+    }
+  }
+  return{inserted,linked,rejected};
 }
 
 async function exportData(format){
@@ -291,15 +322,43 @@ resetBtn.addEventListener('click',reset);
 importBtn.addEventListener('click',importData);
 syncBtn.addEventListener('click',async()=>{
   syncBtn.disabled=true;
+  syncConfirm.disabled=true;
+  syncConfirm.hidden=true;
+  syncPreview.hidden=true;
+  syncList.replaceChildren();
+  pendingSync=null;
   try{
-    setStatus(syncState,'正在准备同步近期记录……');
-    const result=await sync();
-    setStatus(syncState,`同步完成：读取 ${result.total} 条；归档 ${result.fetched} 条，新增 ${result.inserted} 条，更新 ${result.updated} 条，关联已有 ${result.linked} 条，无效 ${result.rejected} 条。`,'success');
-    await load();
+    const items=await previewSync();
+    if(!items.length){setStatus(syncState,'没有可导入的公开记录。');return;}
+    for(const record of items){
+      const row=document.createElement('li');
+      row.textContent=`${record.qsoDatetime.slice(0,16).replace('T',' ')} UTC · ${record.theirCallsign} · ${record.frequency??'—'} · ${record.mode}`;
+      syncList.append(row);
+    }
+    pendingSync=items;
+    syncSummary.textContent=`预览 ${items.length} 条公开记录`;
+    syncPreview.open=true;
+    syncPreview.hidden=false;
+    syncConfirm.hidden=false;
+    syncConfirm.disabled=false;
+    setStatus(syncState,'预览完成，尚未写入。已有或已删除的记录会跳过。','success');
   }catch(error){
-    const message=error.status===429?'查询较为频繁，请稍后再试。':error.message;
-    setStatus(syncState,message,'error');
+    setStatus(syncState,error.status===429?'查询较为频繁，请稍后再试。':error.message,'error');
   }finally{syncBtn.disabled=false;}
+});
+syncConfirm.addEventListener('click',async()=>{
+  if(!pendingSync?.length)return;
+  const items=pendingSync;
+  pendingSync=null;
+  syncConfirm.disabled=true;
+  syncBtn.disabled=true;
+  try{
+    setStatus(syncState,'正在导入已预览的公开记录……');
+    const result=await importPreview(items);
+    setStatus(syncState,`导入完成：新增 ${result.inserted} 条，跳过已有或已删除 ${result.linked} 条，无效 ${result.rejected} 条。`,'success');
+    await load();
+  }catch(error){setStatus(syncState,error.message,'error');}
+  finally{syncConfirm.hidden=true;syncBtn.disabled=false;}
 });
 document.querySelectorAll('[data-export]').forEach(button=>button.addEventListener('click',()=>exportData(button.dataset.export)));
 
